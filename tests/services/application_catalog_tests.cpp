@@ -2,6 +2,7 @@
 #include "services/prototype_service.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QMutexLocker>
 #include <QSemaphore>
 #include <QSignalSpy>
@@ -119,6 +120,7 @@ class ApplicationCatalogTests final : public QObject {
     void refreshReloadsIconsAndMetadata();
     void replacedTargetDiscardsPendingIcon();
     void launchChecksAvailabilityAndReportsCompletion();
+    void launchWhileIconWorkerIsOccupied();
     void registeredMissingTargetsPreserveLayout_data();
     void registeredMissingTargetsPreserveLayout();
     void targetJsonRoundTripKeepsLaunchKindsSeparate();
@@ -379,6 +381,31 @@ void ApplicationCatalogTests::replacedTargetDiscardsPendingIcon() {
     QVERIFY(!state->iconWaitExpired.load());
     QCOMPARE(catalog.cachedIcon(original.id).pixel(0, 0), qRgb(20, 60, 210));
     QCOMPARE(state->guiThreadCalls.load(), 0);
+}
+
+void ApplicationCatalogTests::launchWhileIconWorkerIsOccupied() {
+    auto state = std::make_shared<FakeState>();
+    auto target = shortcut(QStringLiteral("LongSymbol"));
+    target.symbol = QStringLiteral("1234567890123456");
+    state->snapshot = {{target}, {}, true};
+    state->pauseFirstIcon = true;
+    ApplicationCatalog catalog(fakePlatform(state));
+    catalog.registerTargets({applicationTargetJson(target)});
+    QCOMPARE(catalog.target(target.id).symbol, target.symbol);
+    QCOMPARE(catalog.availability(QStringLiteral("unregistered")).errorCode,
+             QStringLiteral("invalid-target"));
+    catalog.refreshApplications();
+    QTRY_VERIFY(!catalog.busy());
+    catalog.requestIcon(target.id);
+    QVERIFY(state->firstIconStarted.tryAcquire(1, 3000));
+    QSignalSpy launched(&catalog, &ApplicationCatalog::launchSucceeded);
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(catalog.launchApplication(target.id));
+    QTRY_COMPARE_WITH_TIMEOUT(launched.count(), 1, 3000);
+    qInfo() << "Launch completion with background icon held (ms):" << timer.elapsed();
+    state->continueFirstIcon.release();
+    QVERIFY(!state->iconWaitExpired);
 }
 
 void ApplicationCatalogTests::launchChecksAvailabilityAndReportsCompletion() {

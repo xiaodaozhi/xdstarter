@@ -61,6 +61,7 @@ class PrototypeService final {
     [[nodiscard]] LayoutResult renameGroup(const QString& groupId, const QString& name);
     [[nodiscard]] LayoutResult moveGroupBy(const QString& groupId, int delta);
     [[nodiscard]] LayoutResult removeGroup(const QString& groupId);
+    [[nodiscard]] const QJsonArray& targets() const { return targets_; }
     [[nodiscard]] QJsonObject targetForTile(const QString& tileId) const;
     [[nodiscard]] bool isApplicationPinned(const QString& applicationId) const;
     [[nodiscard]] QJsonObject snapshot() const;
@@ -83,7 +84,7 @@ class PrototypeService final {
     void updateGroupGeometry(PreviewGroup& group) const;
     [[nodiscard]] LayoutResult planPlacement(const QString& tileId, const QString& groupId,
                                              int column, int row, TileSize size,
-                                             QVector<PreviewGroup>& planned,
+                                             QVector<PreviewGroup>* planned,
                                              const PreviewTile* inserted = nullptr) const;
     [[nodiscard]] LayoutResult updateTileDisplayName(const QString& tileId,
                                                     const QString& displayName, bool reset);

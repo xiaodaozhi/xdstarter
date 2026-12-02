@@ -179,7 +179,7 @@ void LayoutImportTests::oldVersionsNormalizeWithoutWriting() {
         LaunchTarget target;
         target.type = QStringLiteral("shortcut");
         target.name = QStringLiteral("保留原始名称");
-        target.symbol = QStringLiteral("保");
+        target.symbol = QStringLiteral("1234567890123456");
         target.shortcutPath = QStringLiteral("C:/XDStarterImportFixture/不存在的中文 路径.lnk");
         target.id = applicationTargetId(target.type, target.shortcutPath);
         target.iconKey = QStringLiteral("fixture-original-icon-key");

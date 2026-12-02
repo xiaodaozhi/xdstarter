@@ -1,6 +1,7 @@
 #include "layout_store.h"
 
 #include "core/tile_grid.h"
+#include "platform/application_platform.h"
 #include "xdstarter/grid_tokens.h"
 
 #include <QDateTime>
@@ -23,8 +24,6 @@
 
 namespace xdstarter {
 namespace {
-
-constexpr int maximumTiles = 512;
 
 LayoutResult failure(const QString& message) { return {false, message}; }
 
@@ -54,7 +53,7 @@ bool launchTarget(const QJsonObject& target, int version) {
                        QStringLiteral("shortcutPath"), QStringLiteral("aumid")}) ||
         !text(target.value(QStringLiteral("id"))) ||
         !text(target.value(QStringLiteral("name")), 512) ||
-        !text(target.value(QStringLiteral("symbol")), 16) ||
+        !text(target.value(QStringLiteral("symbol")), maximumApplicationSymbolLength) ||
         (target.contains(QStringLiteral("iconKey")) &&
          (!target.value(QStringLiteral("iconKey")).isString() ||
           target.value(QStringLiteral("iconKey")).toString().size() > 512))) {
@@ -194,6 +193,11 @@ LayoutResult writeSnapshot(const QString& path, const QJsonObject& snapshot) {
 } // namespace
 
 LayoutStore::LayoutStore(QString path) : path_(std::move(path)) {}
+
+bool LayoutStore::validApplicationDescriptor(const QJsonObject& target) {
+    return target.value(QStringLiteral("type")) != QLatin1String("prototype") &&
+           launchTarget(target, schemaVersion);
+}
 
 LayoutResult LayoutStore::validate(const QJsonObject& snapshot) {
     if (!keys(snapshot,
@@ -384,6 +388,11 @@ LayoutResult LayoutStore::save(const QJsonObject& snapshot) const {
     }
     if (primary.future || backup.future) {
         return {false, QStringLiteral("检测到更新版本配置，已阻止覆盖"), true};
+    }
+    if (primary.valid && primary.snapshot == snapshot) {
+        if (backup.valid)
+            return {true, {}};
+        return writeBytes(path_ + QStringLiteral(".bak"), primary.bytes);
     }
     if (primary.valid) {
         const auto backedUp = writeBytes(path_ + QStringLiteral(".bak"), primary.bytes);

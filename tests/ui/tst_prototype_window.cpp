@@ -542,6 +542,7 @@ class PrototypeWindowTest : public QObject {
     void sizeMenuAndKeyboardEditing();
     void sizeMenuTextRemainsReadable();
     void saveAndRestoreLayout();
+    void failedExitCanRetryOrDiscard();
     void failedSaveCanBeRetried();
     void futureConfigurationIsReadOnly();
     void applicationDirectoryAndPinning();
@@ -3520,6 +3521,54 @@ void PrototypeWindowTest::sizeMenuTextRemainsReadable() {
     }
 }
 
+void PrototypeWindowTest::failedExitCanRetryOrDiscard() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("layout.json"));
+    destroyWindow();
+    createWindow(path);
+    QSignalSpy exiting(controller_.get(), &xdstarter::MenuController::exitRequested);
+    QVERIFY(!controller_->createGroup(QStringLiteral("saved")).isEmpty());
+    QVERIFY(controller_->flushSave());
+    QLockFile lock(path + QStringLiteral(".lock"));
+    QVERIFY(lock.tryLock());
+    const auto edited = controller_->createGroup(QStringLiteral("retry"));
+    QVERIFY(!edited.isEmpty());
+    controller_->requestExit();
+    QCOMPARE(exiting.count(), 0);
+    auto* dialog = window_->findChild<QObject*>(QStringLiteral("exitFailureDialog"));
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->property("opened").toBool());
+    const auto destination = qEnvironmentVariable("XDSTARTER_VALIDATION_DIR");
+    if (!destination.isEmpty()) {
+        QVERIFY(QDir().mkpath(destination));
+        QVERIFY(window_->grabWindow().save(
+            QDir(destination).filePath(QStringLiteral("exit-save-failed.png"))));
+    }
+    controller_->cancelExit();
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    controller_->requestExit();
+    QVERIFY(controller_->exitSaveFailed());
+    lock.unlock();
+    click(item(QStringLiteral("retryExitSave")));
+    QTRY_COMPARE(exiting.count(), 1);
+    QVERIFY(!controller_->exitSaveFailed());
+    QVERIFY(lock.tryLock());
+    QVERIFY(controller_->renameGroup(edited, QStringLiteral("discarded")));
+    controller_->requestExit();
+    QVERIFY(controller_->exitSaveFailed());
+    QTRY_VERIFY(item(QStringLiteral("discardExitSave"))->isVisible());
+    click(item(QStringLiteral("discardExitSave")));
+    QTRY_COMPARE(exiting.count(), 2);
+    lock.unlock();
+    destroyWindow();
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    QVERIFY(bytes.contains("retry"));
+    QVERIFY(!bytes.contains("discarded"));
+}
+
 void PrototypeWindowTest::saveAndRestoreLayout() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -3573,7 +3622,11 @@ void PrototypeWindowTest::saveAndRestoreLayout() {
     QVERIFY(!controller_->darkTheme());
     QVERIFY(!window_->property("darkTheme").toBool());
     QVERIFY(controller_->moveTile(QStringLiteral("work-standard-1"), QStringLiteral("daily"), 0, 3));
+    controller_->requestSave();
+    QVERIFY(controller_->saving());
     QVERIFY(controller_->flushSave());
+    QCoreApplication::processEvents();
+    QVERIFY(!controller_->saving());
     QVERIFY(backup.open(QIODevice::ReadOnly));
     QCOMPARE(backup.readAll(), firstSnapshotBytes);
     backup.close();
@@ -6073,7 +6126,10 @@ void PrototypeWindowTest::dragOutsideReleaseClearsPreview() {
     const auto before = controller_->groups();
     QSignalSpy changed(controller_.get(), &xdstarter::MenuController::groupsChanged);
     beginMouseDrag(QStringLiteral("work-standard-1"));
-    const QPoint outside(-32, -32);
+    auto* viewport = item(QStringLiteral("groupsFlickable"));
+    QVERIFY(viewport);
+    viewport->setProperty("contentY", 150);
+    const QPoint outside = viewport->mapToScene(QPointF(80, -20)).toPoint();
     QTest::mouseMove(window_, outside, 20);
     QTRY_VERIFY(!window_->property("dragValid").toBool());
     QTest::mouseRelease(window_, Qt::LeftButton, Qt::NoModifier, outside);
@@ -6082,6 +6138,8 @@ void PrototypeWindowTest::dragOutsideReleaseClearsPreview() {
     QVERIFY(!item(QStringLiteral("dragPlacementPreview"))->isVisible());
     QCOMPARE(item(QStringLiteral("dragPlacementPreview"))->size(), QSizeF(0, 0));
     QVERIFY(window_->property("dragTargetGroupId").toString().isEmpty());
+    QTRY_VERIFY(item(QStringLiteral("selectionStatus"))->isVisible());
+    QVERIFY(window_->property("selectionStatus").toString().contains(QStringLiteral("未移动")));
     QCOMPARE(changed.count(), 0);
     QCOMPARE(controller_->groups(), before);
     QVERIFY(controller_->editMode());

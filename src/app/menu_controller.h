@@ -94,6 +94,7 @@ class MenuController : public QObject {
     Q_PROPERTY(bool simulatedPlatform READ simulatedPlatform CONSTANT)
     Q_PROPERTY(int previewWidth READ previewWidth NOTIFY groupsChanged)
     Q_PROPERTY(int previewHeight READ previewHeight NOTIFY groupsChanged)
+    Q_PROPERTY(int standardTileWidth READ standardTileWidth CONSTANT)
     Q_PROPERTY(int gridPitch READ gridPitch CONSTANT)
     Q_PROPERTY(int gridGap READ gridGap CONSTANT)
     Q_PROPERTY(int minimumGridWidth READ minimumGridWidth CONSTANT)
@@ -107,6 +108,7 @@ class MenuController : public QObject {
     Q_PROPERTY(bool highContrast READ highContrast NOTIFY highContrastChanged)
     Q_PROPERTY(QVariantMap highContrastColors READ highContrastColors NOTIFY highContrastChanged)
     Q_PROPERTY(bool readOnly READ readOnly NOTIFY readOnlyChanged)
+    Q_PROPERTY(bool exitSaveFailed READ exitSaveFailed NOTIFY exitSaveFailedChanged)
     Q_PROPERTY(bool saving READ saving NOTIFY savingChanged)
     Q_PROPERTY(bool layoutImportSupported READ layoutImportSupported CONSTANT)
     Q_PROPERTY(bool importBusy READ importBusy NOTIFY importStateChanged)
@@ -157,6 +159,7 @@ class MenuController : public QObject {
     [[nodiscard]] int previewWidth() const;
     [[nodiscard]] int previewHeight() const;
     Q_INVOKABLE QString neighborTileId(const QString& tileId, const QString& direction) const;
+    [[nodiscard]] int standardTileWidth() const;
     [[nodiscard]] int gridPitch() const;
     [[nodiscard]] int gridGap() const;
     [[nodiscard]] int minimumGridWidth() const;
@@ -237,6 +240,9 @@ class MenuController : public QObject {
     [[nodiscard]] bool desktopActionError() const;
     Q_INVOKABLE bool requestDesktopAction(const QString& actionId);
     Q_INVOKABLE void requestExit();
+    Q_INVOKABLE void cancelExit();
+    Q_INVOKABLE void discardAndExit();
+    bool exitSaveFailed() const { return exitSaveFailed_; }
 
   signals:
     void keyboardNavigationChanged();
@@ -267,13 +273,14 @@ class MenuController : public QObject {
     void desktopActionSucceeded();
     void desktopActionFailed(const QString& message);
     void exitRequested();
+    void exitSaveFailedChanged();
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
     void applyThemePreference(const QString& preference);
-    void refreshGroups();
+    void refreshGroups(bool searchSourcesChanged = true);
     void advanceIconVersion(const QString& id);
     void retireIconVersionState(const QString& id);
     void setOperationMessage(QString message, bool error = false);
@@ -315,6 +322,8 @@ class MenuController : public QObject {
     Qt::ColorScheme systemColorScheme_ = Qt::ColorScheme::Unknown;
     bool readOnly_ = false;
     bool saving_ = false;
+    bool exitSaveFailed_ = false;
+    bool discardOnExit_ = false;
     QString operationMessage_;
     bool operationError_ = false;
     bool persistenceError_ = false;
@@ -345,6 +354,7 @@ class MenuController : public QObject {
     QVariantMap iconVersions_;
     QHash<QString, IconVersionState*> iconVersionStates_;
     QHash<QString, TileAvailabilityState*> tileAvailabilityStates_;
+    QHash<QString, QJsonObject> layoutTargetsById_;
     QSet<QString> pinnedTargetIds_;
     quint64 nextIconVersion_ = 0;
 };

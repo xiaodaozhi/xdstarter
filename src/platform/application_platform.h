@@ -10,8 +10,11 @@
 
 namespace xdstarter {
 
+inline constexpr int maximumApplicationSymbolLength = 16;
+
 // Describes a Shell item, never an executable command line. Arguments and the
 // working directory remain owned by the shortcut itself.
+
 struct LaunchTarget {
     QString id;
     QString type;
@@ -56,6 +59,13 @@ class ApplicationPlatform {
     [[nodiscard]] virtual CatalogSnapshot scanApplications() = 0;
     [[nodiscard]] virtual QImage loadIcon(const LaunchTarget& target, int size) = 0;
     [[nodiscard]] virtual LaunchResult launch(const LaunchTarget& target) = 0;
+    // May run concurrently with catalog maintenance. Implementations keep COM objects
+    // local to the calling thread. Report availability separately from dispatch failures.
+    [[nodiscard]] virtual LaunchResult launchWithAvailability(const LaunchTarget& target,
+                                                             LaunchResult& available) {
+        available = checkAvailability(target);
+        return available.success ? launch(target) : available;
+    }
     [[nodiscard]] virtual LaunchResult checkAvailability(const LaunchTarget& target) = 0;
 };
 

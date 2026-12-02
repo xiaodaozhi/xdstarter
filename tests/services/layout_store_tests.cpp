@@ -146,6 +146,10 @@ int main() {
     test.expect(QJsonDocument::fromJson(readBytes(path + QStringLiteral(".bak"))).object() ==
                     defaults,
                 "backup contains the previous fully validated state");
+    const auto previousBackup = readBytes(path + QStringLiteral(".bak"));
+    test.expect(store.save(edited).success &&
+                    readBytes(path + QStringLiteral(".bak")) == previousBackup,
+                "saving an unchanged layout preserves the exact previous backup");
     QLockFile competingSave(path + QStringLiteral(".lock"));
     test.expect(competingSave.tryLock(0), "cooperating save lock fixture acquires the layout lock");
     const auto beforeLockedPrimary = readBytes(path);
