@@ -786,18 +786,24 @@ LaunchResult WindowsApplicationPlatform::checkAvailability(const LaunchTarget& t
 }
 
 LaunchResult WindowsApplicationPlatform::launch(const LaunchTarget& target) {
+    LaunchResult available;
+    return launchWithAvailability(target, available);
+}
+
+LaunchResult WindowsApplicationPlatform::launchWithAvailability(const LaunchTarget& target,
+                                                               LaunchResult& available) {
     if (!isValidApplicationTarget(target)) {
-        return failure(QStringLiteral("invalid-target"), QStringLiteral("应用启动描述无效。"));
+        available = failure(QStringLiteral("invalid-target"), QStringLiteral("应用启动描述无效。"));
+        return available;
     }
     ComApartment apartment;
     if (!apartment.ready()) {
-        return failure(QStringLiteral("com-initialization"),
-                       QStringLiteral("无法初始化应用启动线程：") +
-                           errorDescription(apartment.result()));
+        available = failure(QStringLiteral("com-initialization"),
+                            QStringLiteral("无法初始化应用启动线程：") + errorDescription(apartment.result()));
+        return available;
     }
-    const LaunchResult available = target.type == QStringLiteral("shortcut")
-                                       ? shortcutAvailable(target)
-                                       : packagedAvailable(target);
+    available = target.type == QStringLiteral("shortcut") ? shortcutAvailable(target)
+                                                          : packagedAvailable(target);
     if (!available.success) {
         return available;
     }

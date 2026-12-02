@@ -48,7 +48,7 @@
 
 `ApplicationCatalog` 通过独立的 `ApplicationPlatform` 注入真实平台，未向普通窗口状态接口硬加 Shell 职责。Windows 扫描当前用户和公共 `Programs` Known Folder 的 `.lnk`，再通过 AppsFolder 补充有有效 package family/app 标识的打包应用。快捷方式的稳定 id 由规范化绝对路径生成，打包应用由 AUMID 生成；同路径和同 AUMID 去重，不因可执行文件相同而合并不同参数的快捷方式。[#53](https://github.com/xiaodaozhi/xdstarter/issues/53) 为跨 Programs 根、同规范化相对路径、同显示名且完整直接程序启动语义等价的快捷方式增加展示合并，优先保留用户根原 id；普通桌面 AUMID、图标和描述差异不改变此启动等价，未知或无法证明的情况保留两项。具体参数、工作目录、权限、显示方式、热键、文件格式和兼容边界见 [ADR-0004](adr/0004-application-catalog.md#跨-programs-根的等价展示issue-53-补充)。扫描最多 4096 个目录／应用候选、512 个目录、12 层及 32768 个目录项，候选在展示合并前计数，不递归重解析目录；失效快捷方式仍可保留为项目。合并不改真实源文件或布局，已固定的原目标仍按原路径处理。
 
-目录读取、图标提取、缺失目标检查和启动在同一个专用 worker 上串行执行。每次平台方法负责 COM 初始化与释放，COM 对象不跨线程保存；扫描结果回到 GUI 后才替换 `QAbstractListModel`，刷新失败保留已有列表。当前为启动时或手工刷新，不包含文件系统监视或安装/卸载事件订阅。搜索接收已发布的目录值快照，不自行枚举 Shell。
+目录读取、图标提取与固定目标检查共用后台线程。用户启动请求使用独立线程，即使图标或扫描尚未返回也能执行。Windows 在一次 COM 调用上下文中检查目标并派发启动；前台按请求序号采纳可用性结果。用 Qt 日志规则 `xdstarter.launch.timing.debug=true` 可按次记录排队、平台执行和 GUI 收到完成通知的毫秒数，日志不含应用标识或路径。每次平台方法负责 COM 初始化与释放，COM 对象不跨线程保存；扫描结果回到 GUI 后才替换 `QAbstractListModel`，刷新失败保留已有列表。当前为启动时或手工刷新，不包含文件系统监视或安装/卸载事件订阅。搜索接收已发布的目录值快照，不自行枚举 Shell。
 
 图标通过 `IShellItemImageFactory` 提取，快捷方式另有 `SHGetFileInfoW` 回退；HBITMAP/HICON 与 DC 均在平台层释放，转换为独立 QImage 返回。`ApplicationCatalog` 用约 8 MiB 的 QCache 按需缓存 96 像素图标，并合并重复请求。QML 的 `image://application-icons/` provider 只读取缓存或返回占位图，随后排队后台加载，不在 provider 或 GUI 线程执行 Shell 提取；加载失败继续显示占位，不删除磁贴。图标按目标更新版本，异步完成不重建整组磁贴，目录与磁贴焦点分别管理。图标缓存可重建，不写布局快照。
 
@@ -121,7 +121,7 @@ CMake 的 `xdstarter_add_ui` 为产品与 GUI 测试编译同一组 QML、contro
 
 ## 线程与性能
 
-GUI 线程更新布局 QVariantList 和应用 QAbstractListModel，并管理窗口与原生托盘；保存快照在独立后台线程写盘，应用目录/图标/可用性/启动使用另一串行 worker，桌面动作与产品工作区查询再使用独立的 DesktopShellService worker。搜索另有专用 worker，GUI 只组装值快照与映射前 100 条结果，不构建拼音索引或执行多音匹配。启用 Win 键时另有专用原生消息线程，回调仅更新最小状态、固定有界输入派发与投递通知；每 500 ms 的输入桌面检查在消息循环中执行，暂停时移除 Hook，退出等待线程结束，不将其计时响应当作 Hook 存活证明。Windows 产品工作区查询不执行 COM/UIA，显式 UIA 研究 probe 独立于普通唤起。启动布局读取有界进行。队列信号或受控任务返回值不直接修改场景图对象；退出停止新请求并等待 worker 结束。Shell/COM 查询不进入 GUI 或原生消息回调。
+GUI 线程更新布局 QVariantList 和应用 QAbstractListModel，并管理窗口与原生托盘；保存快照在独立后台线程写盘，应用目录、图标与可用性复核共用后台 worker，用户启动由独立 worker 执行，桌面动作与产品工作区查询再使用独立的 DesktopShellService worker。搜索另有专用 worker，GUI 只组装值快照与映射前 100 条结果，不构建拼音索引或执行多音匹配。启用 Win 键时另有专用原生消息线程，回调仅更新最小状态、固定有界输入派发与投递通知；每 500 ms 的输入桌面检查在消息循环中执行，暂停时移除 Hook，退出等待线程结束，不将其计时响应当作 Hook 存活证明。Windows 产品工作区查询不执行 COM/UIA，显式 UIA 研究 probe 独立于普通唤起。启动布局读取有界进行。队列信号或受控任务返回值不直接修改场景图对象；退出停止新请求并等待 worker 结束。Shell/COM 查询不进入 GUI 或原生消息回调。
 
 图标缓存限制为约 8 MiB，刷新目录时重新加载；异步返回校验当前目标描述和版本，防止旧结果覆盖新目标。单个应用图标加载完成只更新对应模型行和固定磁贴的图片版本，避免全部磁贴重新请求图片；取消固定后清理不再引用的目标与图片版本。
 
@@ -136,4 +136,4 @@ controller 将操作、保存、桌面动作与目录扫描的结构化成功／
 
 ## 单例与默认编辑更新（Issue #41）
 
-应用启动的 SessionInstance 在 QML／目录服务之前取得用户会话锁和本机 activate 通道；二次进程退出前请求原 host 唤起，首次成功注册托盘后保持隐藏。Windows 会话身份与前台授权仍封装在 PlatformIntegration，服务只使用 Qt Network IPC。ApplicationListModel 保存目录层级元数据，ApplicationBrowserModel 按当前文件夹过滤及分类排序；搜索独立读取全部合法应用。布局 planPlacement 先生成不变量满足的完整副本，再一次提交；过渡几何独立于 schema3 数据。行为、恢复和任务栏策略见 [ADR-0013](adr/0013-resident-editable-menu.md)。
+应用启动的 SessionInstance 在 QML／目录服务之前取得用户会话锁和本机 activate 通道；二次进程退出前请求原 host 唤起，首次成功注册托盘后保持隐藏。Windows 会话身份与前台授权仍封装在 PlatformIntegration，服务只使用 Qt Network IPC。ApplicationListModel 保存目录层级元数据，ApplicationBrowserModel 按当前文件夹过滤及分类排序；搜索独立读取全部合法应用。布局预览只计算目标分组的摆放结果，提交操作沿用相同规则并一次替换规划后的分组；过渡几何独立于 schema3 数据。行为、恢复和任务栏策略见 [ADR-0013](adr/0013-resident-editable-menu.md)。

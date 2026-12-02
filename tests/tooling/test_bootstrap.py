@@ -41,7 +41,7 @@ class BootstrapTests(unittest.TestCase):
         env = {'GH_TOKEN': 'test-only-placeholder'}
         if repo is not None:
             env['GITHUB_REPOSITORY'] = repo
-        with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', [str(SCRIPT)] + (['--apply'] if apply else [])), patch('urllib.request.urlopen', api.urlopen), redirect_stdout(io.StringIO()):
+        with patch.object(os, 'environ', env), patch.object(sys, 'argv', [str(SCRIPT)] + (['--apply'] if apply else [])), patch('urllib.request.urlopen', api.urlopen), redirect_stdout(io.StringIO()):
             return runpy.run_path(str(SCRIPT), run_name='__main__')
 
     def test_creates_everything_and_repeated_apply_is_read_only(self):

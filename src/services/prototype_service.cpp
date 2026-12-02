@@ -305,41 +305,48 @@ void PrototypeService::updateGroupGeometry(PreviewGroup& group) const {
 
 LayoutResult PrototypeService::planPlacement(const QString& tileId, const QString& groupId,
                                              int column, int row, TileSize size,
-                                             QVector<PreviewGroup>& planned,
+                                             QVector<PreviewGroup>* planned,
                                              const PreviewTile* inserted) const {
     const auto rectangle = grid_.rectangle(column, row, size, gridColumns_);
     const int rows = size == TileSize::Small ? grid_tokens::smallRows : grid_tokens::standardRows;
     if (!rectangle || row < 0 || row > LayoutStore::maximumRows - rows)
         return {false, QStringLiteral("落点超出当前列数或64行网格")};
-    planned = groups_;
-    PreviewTile moved = inserted ? *inserted : PreviewTile{};
-    bool found = inserted != nullptr;
-    qsizetype originalIndex = -1;
-    PreviewGroup* destination = nullptr;
-    for (auto& group : planned) {
+    qsizetype sourceIndex = -1;
+    qsizetype tileIndex = -1;
+    qsizetype destinationIndex = -1;
+    for (qsizetype i = 0; i < groups_.size(); ++i) {
+        const auto& group = groups_.at(i);
         if (group.id == groupId)
-            destination = &group;
-        for (qsizetype index = 0; !inserted && index < group.tiles.size(); ++index) {
-            if (group.tiles[index].id == tileId) {
-                if (group.id == groupId)
-                    originalIndex = index;
-                moved = group.tiles.takeAt(index);
-                found = true;
+            destinationIndex = i;
+        if (inserted || sourceIndex >= 0)
+            continue;
+        for (qsizetype j = 0; j < group.tiles.size(); ++j) {
+            if (group.tiles.at(j).id == tileId) {
+                sourceIndex = i;
+                tileIndex = j;
                 break;
             }
         }
     }
-    if (!found || !destination)
+    if (destinationIndex < 0 || (!inserted && sourceIndex < 0))
         return {false, QStringLiteral("磁贴或目标分组不存在")};
+    auto destination = groups_.at(destinationIndex);
+    PreviewTile moved = inserted ? *inserted : groups_.at(sourceIndex).tiles.at(tileIndex);
+    if (sourceIndex == destinationIndex)
+        destination.tiles.removeAt(tileIndex);
     moved.column = column;
     moved.row = row;
     moved.size = size;
     moved.rectangle = *rectangle;
-    QVector<PreviewTile> ordered = destination->tiles;
-    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+    QVector<qsizetype> ordered;
+    ordered.reserve(destination.tiles.size());
+    for (qsizetype i = 0; i < destination.tiles.size(); ++i)
+        ordered.append(i);
+    std::stable_sort(ordered.begin(), ordered.end(), [&](qsizetype left, qsizetype right) {
+        const auto& a = destination.tiles.at(left);
+        const auto& b = destination.tiles.at(right);
         return a.row != b.row ? a.row < b.row : a.column < b.column;
     });
-    QVector<PreviewTile> placed{moved};
     std::array<bool, TileGrid::maximumColumns * LayoutStore::maximumRows> occupied{};
     const auto mark = [&](const PreviewTile& tile) {
         const int columns = tile.size == TileSize::Small      ? grid_tokens::smallColumns
@@ -352,7 +359,8 @@ LayoutResult PrototypeService::planPlacement(const QString& tileId, const QStrin
                 occupied[y * gridColumns_ + x] = true;
     };
     mark(moved);
-    for (auto tile : ordered) {
+    for (const auto index : ordered) {
+        auto& tile = destination.tiles[index];
         auto free = [&](int candidateColumn, int candidateRow) {
             const auto candidate =
                 grid_.rectangle(candidateColumn, candidateRow, tile.size, gridColumns_);
@@ -385,28 +393,29 @@ LayoutResult PrototypeService::planPlacement(const QString& tileId, const QStrin
             fitted = free(cell % gridColumns_, cell / gridColumns_);
         if (!fitted)
             return {false, QStringLiteral("分组空间不足，未改变布局")};
-        placed.append(tile);
         mark(tile);
     }
-    // Keep model order and stable IDs independent from geometric packing.
-    for (auto& tile : destination->tiles) {
-        const auto match = std::find_if(placed.cbegin(), placed.cend(),
-                                        [&](const auto& value) { return value.id == tile.id; });
-        tile = *match;
+    if (!planned)
+        return {true, {}};
+    *planned = groups_;
+    if (sourceIndex == destinationIndex) {
+        destination.tiles.insert(tileIndex, moved);
+    } else {
+        destination.tiles.append(moved);
+        if (sourceIndex >= 0) {
+            auto& source = (*planned)[sourceIndex];
+            source.tiles.removeAt(tileIndex);
+            updateGroupGeometry(source);
+        }
     }
-    if (originalIndex >= 0)
-        destination->tiles.insert(originalIndex, moved);
-    else
-        destination->tiles.append(moved);
-    for (auto& group : planned)
-        updateGroupGeometry(group);
+    updateGroupGeometry(destination);
+    (*planned)[destinationIndex] = std::move(destination);
     return {true, {}};
 }
 
 LayoutResult PrototypeService::checkPlacement(const QString& tileId, const QString& groupId,
                                               int column, int row, TileSize size) const {
-    QVector<PreviewGroup> planned;
-    return planPlacement(tileId, groupId, column, row, size, planned);
+    return planPlacement(tileId, groupId, column, row, size, nullptr);
 }
 
 LayoutResult PrototypeService::moveTile(const QString& tileId, const QString& groupId, int column,
@@ -418,7 +427,7 @@ LayoutResult PrototypeService::moveTile(const QString& tileId, const QString& gr
             if (tile.id != tileId)
                 continue;
             QVector<PreviewGroup> planned;
-            const auto result = planPlacement(tileId, groupId, column, row, tile.size, planned);
+            const auto result = planPlacement(tileId, groupId, column, row, tile.size, &planned);
             if (result.success)
                 groups_ = std::move(planned);
             return result;
@@ -440,7 +449,7 @@ LayoutResult PrototypeService::resizeTile(const QString& tileId, TileSize size) 
             QVector<PreviewGroup> planned;
             const auto result =
                 planPlacement(tileId, group.id, std::min(tile.column, gridColumns_ - columns),
-                              tile.row, size, planned);
+                              tile.row, size, &planned);
             if (result.success)
                 groups_ = std::move(planned);
             return result;
@@ -499,9 +508,25 @@ LayoutResult PrototypeService::pinApplication(const QJsonObject& target, const Q
 LayoutResult PrototypeService::checkApplicationPlacement(const QJsonObject& target,
                                                          const QString& groupId, int column,
                                                          int row) const {
-    // A value copy preserves configuration metadata without loading or saving files.
-    auto preview = *this;
-    return preview.pinApplicationAt(target, groupId, column, row);
+    if (isReadOnly())
+        return {false, QStringLiteral("当前配置只读，不能固定应用")};
+    const auto id = target.value(QStringLiteral("id")).toString();
+    if (!LayoutStore::validApplicationDescriptor(target))
+        return {false, QStringLiteral("应用启动描述无效")};
+    if (isApplicationPinned(id))
+        return {true, QStringLiteral("此应用已固定")};
+    if (targets_.size() >= LayoutStore::maximumTiles &&
+        std::none_of(targets_.cbegin(), targets_.cend(), [&](const auto& entry) {
+            return entry.toObject().value(QStringLiteral("id")).toString() == id;
+        }))
+        return {false, QStringLiteral("目标数量已达上限")};
+    qsizetype tileCount = 0;
+    for (const auto& group : groups_)
+        tileCount += group.tiles.size();
+    if (tileCount >= LayoutStore::maximumTiles)
+        return {false, QStringLiteral("磁贴数量已达上限")};
+    const PreviewTile inserted{};
+    return planPlacement({}, groupId, column, row, TileSize::Standard, nullptr, &inserted);
 }
 
 LayoutResult PrototypeService::pinApplicationAt(const QJsonObject& target, const QString& groupId,
@@ -529,7 +554,7 @@ LayoutResult PrototypeService::pinApplicationAt(const QJsonObject& target, const
                                {}};
     QVector<PreviewGroup> planned;
     const auto placement =
-        planPlacement(tileId, groupId, column, row, TileSize::Standard, planned, &inserted);
+        planPlacement(tileId, groupId, column, row, TileSize::Standard, &planned, &inserted);
     if (!placement.success)
         return placement;
     auto targets = targets_;

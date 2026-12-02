@@ -224,6 +224,7 @@ ApplicationWindow {
     property int dragColumn: 0
     property int dragRow: 0
     property bool dragValid: false
+    property var cachedDragPlacement: null
     property string dragMessage: ""
     property real previewX: 0
     property real previewY: 0
@@ -279,7 +280,7 @@ ApplicationWindow {
     }
     property bool dismissalManaged: false
     property bool presentationSuspended: false
-    readonly property bool internalPopupVisible: resizeMenu.visible || pinMenu.visible || powerMenu.visible || aboutPopup.visible || groupMenu.visible || groupNameDialog.visible || moreMenu.visible || tileNameDialog.visible || layoutFileDialog.visible || layoutImportDialog.visible
+    readonly property bool internalPopupVisible: exitFailureDialog.visible || resizeMenu.visible || pinMenu.visible || powerMenu.visible || aboutPopup.visible || groupMenu.visible || groupNameDialog.visible || moreMenu.visible || tileNameDialog.visible || layoutFileDialog.visible || layoutImportDialog.visible
     onInternalPopupVisibleChanged: {
         if (!internalPopupVisible && presentationFocusPending)
             schedulePresentationFocus();
@@ -1204,7 +1205,7 @@ ApplicationWindow {
         dragPreviewReady = false;
         draggedApplicationId = applicationId;
         focusedTileId = "";
-        draggedWidth = controller.previewApplicationPlacement(applicationId, "", 0, 0).width;
+        draggedWidth = controller.standardTileWidth;
         draggedHeight = draggedWidth;
         dragOffsetX = draggedWidth / 2;
         dragOffsetY = draggedHeight / 2;
@@ -1225,6 +1226,9 @@ ApplicationWindow {
         previewY = pointer.y - dragOffsetY;
         previewWidth = draggedWidth;
         previewHeight = draggedHeight;
+        const viewport = groupsFlickable.mapFromItem(null, sceneX, sceneY);
+        if (viewport.x < 0 || viewport.y < 0 || viewport.x >= groupsFlickable.width || viewport.y >= groupsFlickable.height)
+            return;
         for (let index = 0; index < groupRepeater.count; ++index) {
             const group = groupRepeater.itemAt(index) as TileGroup;
             if (!group)
@@ -1235,7 +1239,12 @@ ApplicationWindow {
             dragTargetGroupId = group.group.id;
             dragColumn = Math.round((position.x - dragOffsetX) / controller.gridPitch);
             dragRow = Math.round((position.y - dragOffsetY) / controller.gridPitch);
-            const placement = draggedApplicationId.length > 0 ? controller.previewApplicationPlacement(draggedApplicationId, dragTargetGroupId, dragColumn, dragRow) : controller.previewPlacement(draggedTileId, dragTargetGroupId, dragColumn, dragRow);
+            const cached = cachedDragPlacement;
+            if (!cached || cached.group !== dragTargetGroupId || cached.column !== dragColumn || cached.row !== dragRow) {
+                const result = draggedApplicationId.length > 0 ? controller.previewApplicationPlacement(draggedApplicationId, dragTargetGroupId, dragColumn, dragRow) : controller.previewPlacement(draggedTileId, dragTargetGroupId, dragColumn, dragRow);
+                cachedDragPlacement = { group: dragTargetGroupId, column: dragColumn, row: dragRow, result: result };
+            }
+            const placement = cachedDragPlacement.result;
             dragValid = placement.valid;
             dragMessage = dragValid ? qsTr("松开移至「%1」第 %2 列、第 %3 行；Esc 取消。").arg(group.group.name).arg(dragColumn + 1).arg(dragRow + 1) : placement.message;
             const location = group.gridItem.mapToItem(contentItem, placement.x, placement.y);
@@ -1265,8 +1274,11 @@ ApplicationWindow {
             } else
                 controller.moveTile(tileId, targetId, column, row);
         }
-        else
+        else {
+            dismissedSelectionError = "";
             selectionStatus = qsTr("未移动：%1").arg(message);
+            selectionStatusError = true;
+        }
         Qt.callLater(restoreTileFocus);
     }
 
@@ -1279,6 +1291,7 @@ ApplicationWindow {
     }
 
     function clearDragPreview(): void {
+        cachedDragPlacement = null;
         dragPreviewReady = false;
         dragValid = false;
         dragTargetGroupId = "";
@@ -1292,6 +1305,10 @@ ApplicationWindow {
     }
 
     function handleEscape(): void {
+        if (controller.exitSaveFailed) {
+            controller.cancelExit();
+            return;
+        }
         if (alphabetOpen)
             alphabetOpen = false;
         else if (applicationBrowser && applicationBrowser.inFolder && !controller.searchActive)
@@ -1330,7 +1347,10 @@ ApplicationWindow {
                 searchField.forceActiveFocus(Qt.OtherFocusReason);
         }
 
+        function onCatalogChanged(): void { window.cachedDragPlacement = null; }
+
         function onGroupsChanged(): void {
+            window.cachedDragPlacement = null;
             if (window.observedGridColumns !== window.controller.gridColumns) {
                 window.cancelDrag();
                 window.observedGridColumns = window.controller.gridColumns;
@@ -2620,6 +2640,36 @@ ApplicationWindow {
             RowLayout {
                 ActionButton { objectName: "retryTrayButton"; text: qsTr("重试托盘"); onClicked: window.trayRecoveryRetryRequested() }
                 ActionButton { objectName: "recoveryExitButton"; text: qsTr("退出 XDStarter"); onClicked: window.controller.requestExit() }
+            }
+        }
+    }
+
+    Dialog {
+        id: exitFailureDialog
+        objectName: "exitFailureDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 24, 420)
+        title: qsTr("退出前保存失败")
+        onOpened: retryExitSave.forceActiveFocus(Qt.OtherFocusReason)
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        visible: window.controller.exitSaveFailed && window.visible && !window.presentationSuspended
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: window.controller.importError || window.controller.persistenceStatus
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.preferredHeight: childrenRect.height
+                spacing: 8
+                ActionButton { id: retryExitSave; objectName: "retryExitSave"; text: qsTr("重试保存并退出"); onClicked: window.controller.requestExit() }
+                ActionButton { text: qsTr("继续使用"); onClicked: window.controller.cancelExit() }
+                ActionButton { objectName: "discardExitSave"; text: qsTr("放弃更改并退出"); onClicked: window.controller.discardAndExit() }
             }
         }
     }

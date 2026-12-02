@@ -14,6 +14,8 @@ class WindowsApplicationPlatform final : public ApplicationPlatform {
     [[nodiscard]] CatalogSnapshot scanApplications() override;
     [[nodiscard]] QImage loadIcon(const LaunchTarget& target, int size) override;
     [[nodiscard]] LaunchResult launch(const LaunchTarget& target) override;
+    [[nodiscard]] LaunchResult launchWithAvailability(const LaunchTarget& target,
+                                                     LaunchResult& available) override;
     [[nodiscard]] LaunchResult checkAvailability(const LaunchTarget& target) override;
 
   private:

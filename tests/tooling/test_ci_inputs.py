@@ -61,7 +61,7 @@ class CIInputTests(unittest.TestCase):
         env = {'XDSTARTER_CI_EVIDENCE': str(self.root), 'GITHUB_SHA': 'a' * 40,
                'GITHUB_RUN_ID': '17', 'GITHUB_RUN_ATTEMPT': '1',
                'RUNNER_OS': 'Windows', 'RUNNER_ARCH': 'X64'}
-        with patch.dict(os.environ, env, clear=True):
+        with patch.object(os, 'environ', env):
             ci_timing.record('ctest', time.monotonic_ns(), 1)
             data = json.loads((self.root / 'timings.json').read_text(encoding='utf-8'))
             self.assertEqual(data['identity']['GITHUB_SHA'], 'a' * 40)

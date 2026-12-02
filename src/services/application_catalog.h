@@ -120,6 +120,10 @@ class ApplicationCatalog final : public QObject {
     ApplicationBrowserModel browser_;
     QThread thread_;
     QObject* worker_ = nullptr;
+    QThread launchThread_;
+    QObject* launchWorker_ = nullptr;
+    quint64 availabilitySequence_ = 0;
+    QHash<QString, quint64> publishedChecks_;
     QHash<QString, LaunchTarget> targets_;
     QHash<QString, LaunchResult> availability_;
     QSet<QString> catalogIds_;

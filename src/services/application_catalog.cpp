@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include <QElapsedTimer>
+#include <QLoggingCategory>
 #include <QMutexLocker>
 #include <QPointer>
 #include <QUrl>
@@ -12,6 +14,8 @@
 namespace xdstarter {
 
 namespace {
+Q_LOGGING_CATEGORY(launchTiming, "xdstarter.launch.timing", QtWarningMsg)
+
 bool sameTarget(const LaunchTarget& a, const LaunchTarget& b) {
     return a.id == b.id && a.type == b.type && a.name == b.name &&
            a.shortcutPath == b.shortcutPath && a.aumid == b.aumid && a.iconKey == b.iconKey &&
@@ -237,9 +241,15 @@ ApplicationCatalog::ApplicationCatalog(std::unique_ptr<ApplicationPlatform> plat
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     thread_.start();
+    launchWorker_ = new QObject;
+    launchWorker_->moveToThread(&launchThread_);
+    connect(&launchThread_, &QThread::finished, launchWorker_, &QObject::deleteLater);
+    launchThread_.start();
 }
 ApplicationCatalog::~ApplicationCatalog() {
+    launchThread_.quit();
     thread_.quit();
+    launchThread_.wait();
     thread_.wait();
 }
 QAbstractItemModel* ApplicationCatalog::applicationsModel() { return &browser_; }
@@ -271,6 +281,9 @@ QSet<QString> ApplicationCatalog::equivalentApplicationIds(const QString& id) co
     return result;
 }
 LaunchResult ApplicationCatalog::availability(const QString& id) const {
+    if (!targets_.contains(id))
+        return {false, QStringLiteral("应用启动描述无效，无法检查此目标。"),
+                QStringLiteral("invalid-target")};
     return availability_.value(
         id, {false, QStringLiteral("正在检查应用是否可用…"), QStringLiteral("pending")});
 }
@@ -390,6 +403,7 @@ void ApplicationCatalog::registerTargets(const QJsonArray& targets) {
 void ApplicationCatalog::pruneTargets() {
     for (auto it = targets_.begin(); it != targets_.end();) {
         if (!catalogIds_.contains(it.key()) && !persistedIds_.contains(it.key())) {
+            publishedChecks_.remove(it.key());
             availability_.remove(it.key());
             QMutexLocker locker(&iconMutex_);
             icons_.remove(it.key());
@@ -414,9 +428,10 @@ void ApplicationCatalog::checkRegisteredTargets() {
     const QPointer<ApplicationCatalog> receiver(this);
     auto* platform = platform_.get();
     const auto generation = generation_;
+    const auto sequence = ++availabilitySequence_;
     QMetaObject::invokeMethod(
         worker_,
-        [receiver, platform, pending, generation] {
+        [receiver, platform, pending, generation, sequence] {
             QHash<QString, LaunchResult> results;
             for (const auto& entry : pending)
                 results.insert(entry.id, platform->checkAvailability(entry));
@@ -424,10 +439,13 @@ void ApplicationCatalog::checkRegisteredTargets() {
                 return;
             QMetaObject::invokeMethod(
                 receiver,
-                [receiver, results, generation] {
+                [receiver, results, generation, sequence] {
                     if (!receiver || receiver->generation_ != generation)
                         return;
                     for (auto it = results.cbegin(); it != results.cend(); ++it) {
+                        if (receiver->publishedChecks_.value(it.key()) > sequence)
+                            continue;
+                        receiver->publishedChecks_.insert(it.key(), sequence);
                         receiver->availability_.insert(it.key(), it.value());
                         receiver->model_.setAvailability(it.key(), it.value().success);
                     }
@@ -504,21 +522,31 @@ bool ApplicationCatalog::launchApplication(const QString& id) {
     emit launchStateChanged();
     const QPointer<ApplicationCatalog> receiver(this);
     auto* platform = platform_.get();
+    const auto sequence = ++availabilitySequence_;
+    QElapsedTimer elapsed;
+    elapsed.start();
     QMetaObject::invokeMethod(
-        worker_,
-        [receiver, platform, entry] {
-            const auto available = platform->checkAvailability(entry);
-            const auto result = available.success ? platform->launch(entry) : available;
+        launchWorker_,
+        [receiver, platform, entry, sequence, elapsed] {
+            const auto queuedNs = elapsed.nsecsElapsed();
+            LaunchResult available;
+            const auto result = platform->launchWithAvailability(entry, available);
+            const auto returnedNs = elapsed.nsecsElapsed();
             if (!receiver)
                 return;
             QMetaObject::invokeMethod(
                 receiver,
-                [receiver, entry, available, result] {
+                [receiver, entry, available, result, sequence, elapsed, queuedNs, returnedNs] {
+                    qCDebug(launchTiming) << "queueMs" << queuedNs / 1e6
+                                          << "platformMs" << (returnedNs - queuedNs) / 1e6
+                                          << "totalMs" << elapsed.nsecsElapsed() / 1e6;
                     if (!receiver)
                         return;
                     receiver->launchBusy_ = false;
                     emit receiver->launchStateChanged();
-                    if (sameTarget(receiver->targets_.value(entry.id), entry)) {
+                    if (sameTarget(receiver->targets_.value(entry.id), entry) &&
+                        receiver->publishedChecks_.value(entry.id) <= sequence) {
+                        receiver->publishedChecks_.insert(entry.id, sequence);
                         receiver->availability_.insert(entry.id, available);
                         receiver->model_.setAvailability(entry.id, available.success);
                         emit receiver->availabilityChanged();

@@ -174,12 +174,13 @@ MenuController::MenuController(PrototypeService& prototypeService,
                     advanceIconVersion(id);
                 emit iconVersionsChanged();
             }
-            rebuildSearchEntries();
+            if (!catalog_->busy())
+                rebuildSearchEntries();
             refreshSearchResults();
             emit catalogChanged();
         });
         connect(catalog_, &ApplicationCatalog::availabilityChanged, this,
-                &MenuController::refreshGroups);
+                [this] { refreshGroups(false); });
         connect(catalog_, &ApplicationCatalog::iconReady, this, [this](const QString& id) {
             if (!pinnedTargetIds_.contains(id) && !searchTargetIds_.contains(id))
                 return;
@@ -230,7 +231,7 @@ MenuController::~MenuController() {
     saveThread_.wait();
 }
 
-void MenuController::refreshGroups() {
+void MenuController::refreshGroups(bool searchSourcesChanged) {
     QHash<QString, QVariantMap> previousTiles;
     for (const auto& value : groups_) {
         const auto group = value.toMap();
@@ -239,6 +240,17 @@ void MenuController::refreshGroups() {
             tile.insert(QStringLiteral("groupId"), group.value(QStringLiteral("id")));
             previousTiles.insert(tile.value(QStringLiteral("id")).toString(), tile);
         }
+    }
+    if (searchSourcesChanged) {
+        const auto& targets = prototypeService_.targets();
+        layoutTargetsById_.clear();
+        layoutTargetsById_.reserve(targets.size());
+        for (const auto& value : targets) {
+            const auto target = value.toObject();
+            layoutTargetsById_.insert(target.value(QStringLiteral("id")).toString(), target);
+        }
+        if (catalog_)
+            catalog_->registerTargets(targets);
     }
     const auto groups = prototypeService_.previewGroups();
     tileTransitions_.clear();
@@ -265,7 +277,7 @@ void MenuController::refreshGroups() {
                                         : tile.value(QLatin1String(coordinate)));
             tileTransitions_.insert(tile.value(QStringLiteral("id")).toString(), motion);
             const auto target =
-                prototypeService_.targetForTile(tile.value(QStringLiteral("id")).toString());
+                layoutTargetsById_.value(tile.value(QStringLiteral("targetId")).toString());
             tile.insert(QStringLiteral("originalName"),
                         target.value(QStringLiteral("name")).toString());
             const auto type = target.value(QStringLiteral("type")).toString();
@@ -356,15 +368,13 @@ void MenuController::refreshGroups() {
     pinnedTargetIds_ = std::move(pinned);
     if (versionsChanged)
         emit iconVersionsChanged();
-    if (catalog_) {
-        const auto snapshot = prototypeService_.snapshot();
-        catalog_->registerTargets(snapshot.value(QStringLiteral("targets")).toArray());
+    if (catalog_ && searchSourcesChanged)
         catalog_->setPinnedIds(pinnedTargetIds_);
-    }
     if (presentationChanged)
         emit presentationGroupsChanged();
     emit groupsChanged();
-    rebuildSearchEntries();
+    if (searchSourcesChanged)
+        rebuildSearchEntries();
     refreshSearchResults();
 }
 
@@ -389,6 +399,9 @@ QString MenuController::neighborTileId(const QString& tileId, const QString& dir
 }
 
 int MenuController::gridPitch() const { return grid_tokens::cell + grid_tokens::gap; }
+int MenuController::standardTileWidth() const {
+    return grid_tokens::standardColumns * gridPitch() - gridGap();
+}
 int MenuController::gridGap() const { return grid_tokens::gap; }
 int MenuController::minimumGridWidth() const { return TileGrid{}.width(TileGrid::minimumColumns); }
 int MenuController::defaultGridWidth() const { return TileGrid{}.width(); }
@@ -405,7 +418,7 @@ bool MenuController::setGridColumnsForWidth(qreal availableWidth) {
         setOperationMessage(result.message, true);
         return false;
     }
-    refreshGroups();
+    refreshGroups(false);
     scheduleSave();
     return true;
 }
@@ -506,17 +519,16 @@ void MenuController::rebuildSearchEntries() {
                 continue;
             const auto searchId =
                 catalog_ ? catalog_->canonicalApplicationId(tile.targetId) : tile.targetId;
+            const auto originalName =
+                layoutTargetsById_.value(tile.targetId).value(QStringLiteral("name")).toString();
             if (!positions.contains(searchId)) {
-                const auto target = prototypeService_.targetForTile(tile.id);
-                auto name = target.value(QStringLiteral("name")).toString();
+                auto name = originalName;
                 if (name.isEmpty())
                     name = tile.name;
                 positions.insert(searchId, entries.size());
                 entries.append({searchId, name, {}});
             }
             auto& entry = entries[positions.value(searchId)];
-            const auto originalName =
-                prototypeService_.targetForTile(tile.id).value(QStringLiteral("name")).toString();
             if (!originalName.isEmpty() && originalName != entry.displayName &&
                 !entry.aliases.contains(originalName))
                 entry.aliases.append(originalName);
@@ -631,7 +643,30 @@ bool MenuController::requestDesktopAction(const QString& actionId) {
     }
     return desktopShell_->requestDesktopAction(actionId);
 }
-void MenuController::requestExit() { emit exitRequested(); }
+void MenuController::requestExit() {
+    if ((readOnly_ && revision_ == savedRevision_) || flushSave()) {
+        cancelExit();
+        emit exitRequested();
+    } else if (!exitSaveFailed_) {
+        exitSaveFailed_ = true;
+        emit exitSaveFailedChanged();
+    }
+}
+
+void MenuController::cancelExit() {
+    if (exitSaveFailed_) {
+        exitSaveFailed_ = false;
+        emit exitSaveFailedChanged();
+    }
+}
+
+void MenuController::discardAndExit() {
+    if (!exitSaveFailed_)
+        return;
+    discardOnExit_ = true;
+    cancelExit();
+    emit exitRequested();
+}
 void MenuController::refreshApplications() {
     if (catalog_)
         catalog_->refreshApplications();
@@ -854,7 +889,7 @@ bool MenuController::applyGroupResult(const LayoutResult& result, const QJsonObj
         return false;
     }
     if (before != prototypeService_.snapshot()) {
-        refreshGroups();
+        refreshGroups(false);
         scheduleSave();
     }
     setOperationMessage(successMessage);
@@ -995,7 +1030,7 @@ bool MenuController::moveTile(const QString& tileId, const QString& groupId, int
                         !result.success);
     if (!result.success)
         return false;
-    refreshGroups();
+    refreshGroups(false);
     scheduleSave();
     return true;
 }
@@ -1028,7 +1063,7 @@ bool MenuController::resizeTile(const QString& tileId, const QString& sizeNameVa
                         !result.success);
     if (!result.success)
         return false;
-    refreshGroups();
+    refreshGroups(false);
     scheduleSave();
     return true;
 }
@@ -1120,6 +1155,8 @@ void MenuController::completeSave(quint64 revision, bool success, const QString&
 
 bool MenuController::flushSave() {
     saveTimer_.stop();
+    if (discardOnExit_)
+        return true;
     if (pendingImport_) {
         const auto pending = pendingImport_;
         // Fence the existing worker before capturing memory: an old snapshot must never
@@ -1131,14 +1168,20 @@ bool MenuController::flushSave() {
             return false;
     }
     cancelLayoutImport();
-    if (readOnly_ || !saveWorker_ || revision_ == savedRevision_)
+    if ((readOnly_ && !exitSaveFailed_) || !saveWorker_ || revision_ == savedRevision_)
         return !readOnly_;
     const auto snapshot = currentSnapshot();
     const auto path = prototypeService_.configurationPath();
     LayoutResult result{false, QStringLiteral("布局保存未完成。")};
+    ++saveEpoch_;
+    const auto revision = revision_;
+    const auto diskRevision = diskRevision_;
     QMetaObject::invokeMethod(
-        saveWorker_, [&result, snapshot, path] { result = LayoutStore(path).save(snapshot); },
-        Qt::BlockingQueuedConnection);
+        saveWorker_, [&result, snapshot, path, revision, diskRevision] {
+            result = diskRevision->load(std::memory_order_acquire) == revision
+                         ? LayoutResult{true, {}}
+                         : LayoutStore(path).save(snapshot);
+        }, Qt::BlockingQueuedConnection);
     completeSave(revision_, result.success, result.message, result.readOnly);
     if (result.success)
         diskRevision_->store(revision_, std::memory_order_release);

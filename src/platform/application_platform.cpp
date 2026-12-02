@@ -40,7 +40,7 @@ QString applicationTargetId(const QString& type, const QString& identity) {
 }
 
 bool isValidApplicationTarget(const LaunchTarget& target) {
-    if (!safeText(target.name, 512) || target.symbol.size() > 8) {
+    if (!safeText(target.name, 512) || target.symbol.size() > maximumApplicationSymbolLength) {
         return false;
     }
     if (target.type == QStringLiteral("shortcut")) {

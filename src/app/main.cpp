@@ -414,7 +414,11 @@ int main(int argc, char* argv[]) {
         desktopHost->attachWinKeyCapture(*winKeyCapture);
         desktopHost->attachStartButtonCapture(*startButtonCapture);
         QObject::connect(desktopHost.get(), &xdstarter::DesktopWindowHost::exitRequested,
-                         &application, [&application] { application.quit(); });
+                         &controller, [&] {
+                             controller.requestExit();
+                             if (controller.exitSaveFailed())
+                                 desktopHost->showWindow();
+                         });
         QObject::connect(&controller, &xdstarter::MenuController::launchSucceeded,
                          desktopHost.get(),
                          &xdstarter::DesktopWindowHost::keepReachableAfterLaunch);

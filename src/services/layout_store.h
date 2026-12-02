@@ -25,6 +25,7 @@ struct LayoutLoadResult {
 class LayoutStore final {
   public:
     static constexpr int schemaVersion = 5;
+    static constexpr int maximumTiles = 512;
     static constexpr int maximumGroups = 32;
     static constexpr int maximumGroupNameLength = 128;
     static constexpr int maximumTileDisplayNameLength = 128;
@@ -34,6 +35,7 @@ class LayoutStore final {
     explicit LayoutStore(QString path);
     [[nodiscard]] LayoutLoadResult load(const QJsonObject& defaultSnapshot) const;
     [[nodiscard]] LayoutResult save(const QJsonObject& snapshot) const;
+    [[nodiscard]] static bool validApplicationDescriptor(const QJsonObject& target);
     [[nodiscard]] static LayoutResult validate(const QJsonObject& snapshot);
 
   private:
